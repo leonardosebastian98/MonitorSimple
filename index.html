@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Monitor Simple</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      overflow: hidden; /* sin scroll */
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #111;
+      color: #ddd;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+
+    /* ── Header ── */
+    .header {
+      flex-shrink: 0;
+      background: #1e1e1e;
+      border-radius: 8px;
+      padding: 6px 14px;
+      margin-bottom: 8px;
+      border: 1px solid #2a2a2a;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 1em; color: #eee; white-space: nowrap; }
+    .header select {
+      padding: 4px 8px;
+      border: 1px solid #3a3a3a;
+      border-radius: 6px;
+      font-size: 0.85em;
+      cursor: pointer;
+      background: #2a2a2a;
+      color: #ddd;
+    }
+    .time-btns { display: flex; gap: 4px; }
+    .time-btn {
+      padding: 4px 11px;
+      border: 1px solid #3a3a3a;
+      border-radius: 6px;
+      background: #2a2a2a;
+      cursor: pointer;
+      font-size: 0.82em;
+      color: #aaa;
+      transition: all 0.12s;
+    }
+    .time-btn.active { background: #0066ff; color: #fff; border-color: #0066ff; }
+    .time-btn:hover:not(.active) { background: #333; color: #ddd; }
+    .status { margin-left: auto; font-size: 0.75em; color: #555; }
+
+    /* ── Grid — ocupa todo el espacio restante ── */
+    #equipmentContainer {
+      flex: 1;
+      min-height: 0; /* necesario para que flex respete el límite */
+      display: grid;
+      gap: 8px;
+    }
+
+    /* ── Card — se estira para llenar su celda ── */
+    .eq-card {
+      background: #1e1e1e;
+      border-radius: 8px;
+      padding: 6px 10px 5px;
+      border: 1px solid #2a2a2a;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .eq-header {
+      flex-shrink: 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 3px;
+    }
+    .eq-name {
+      font-size: 0.78em;
+      font-weight: 600;
+      color: #ccc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .eq-stats {
+      font-size: 0.7em;
+      color: #666;
+      white-space: nowrap;
+      flex-shrink: 0;
+      margin-left: 6px;
+    }
+    .eq-stats span { margin-left: 5px; }
+    .eq-stats .lost { color: #fbbf24; }
+
+    /* Canvas crece para llenar el espacio disponible en la card */
+    .canvas-wrap {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+    }
+    .canvas-wrap canvas {
+      position: absolute;
+      inset: 0;
+      width: 100% !important;
+      height: 100% !important;
+    }
+    .no-data-label {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.75em;
+      color: #3a3a3a;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+
+<div class="header">
+  <h1>📊 Monitor</h1>
+
+  <select id="machineSelector" onchange="changeMachineType()">
+    <option value="armadoras">Armadoras</option>
+    <option value="expansoras">Expansoras</option>
+    <option value="boquilladoras">Boquilladoras</option>
+    <option value="engrafadoras">Engrafadoras</option>
+    <option value="tester">Tester Estanqueidad</option>
+    <option value="inyectora_km4000">Inyectora KM4000</option>
+    <option value="inyectora_cosmos">Inyectora Cosmos 1500</option>
+    <option value="balancines">Balancines</option>
+    <option value="test_paradas">Test Paradas</option>
+  </select>
+
+  <div class="time-btns">
+    <button class="time-btn" onclick="setGlobalFilter(60)">1H</button>
+    <button class="time-btn active" onclick="setGlobalFilter(360)">6H</button>
+    <button class="time-btn" onclick="setGlobalFilter(720)">12H</button>
+  </div>
+
+  <div class="status" id="statusText">Cargando...</div>
+</div>
+
+<div id="equipmentContainer"></div>
+
+<script>
+  // ═══════════════════════════════════════════
+  //  CONFIGURACIÓN
+  // ═══════════════════════════════════════════
+  const MACHINE_CONFIGS = {
+    armadoras: {
+      csvUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQVrHs_GXmZGUMaOBjo4zr6mtNbFpf45WZ916Bj6LktK0i1F1gofWV_dnZfjam7MAbhDoQap_nZryeO/pub?gid=0&single=true&output=csv',
+      name: 'Armadoras', tco: 240
+    },
+    expansoras: {
+      csvUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRkBYlgzc71g76k03IhGUA29lNMKjJl1rgB9WwzXcxT4uHgvzsySXs5tAuQHqQKglMLFgao6u4enqPC/pub?gid=0&single=true&output=csv',
+      name: 'Expansoras', tco: 35
+    },
+    boquilladoras: {
+      csvUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRyXM96q2hm6rpG8lqZC6MyFOpWmrofOyUh2wHuSByLUODy1AW3gwmurN3l_L8OUjVNyKzZnf9PQAg6/pub?gid=0&single=true&output=csv',
+      name: 'Boquilladoras', tco: 120
+    },
+    engrafadoras: {
+      csvUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTey6-OpEpD1e2CBoJgya6E2aUjlexIIwEnbTYsXT2yXjU-1VFDYcJYDcRCYgw6HEI3crJMNSShjI3g/pub?gid=0&single=true&output=csv',
+      name: 'Engrafadoras', tco: 72
+    },
+    tester: {
+      csvUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSILIiMU-mnFsNk5rDLgCr9f4I1tRuf85hyxjAYavD5yhp6OYNrAJhinh7z8gvvt490vk27DFqjGEPO/pub?gid=0&single=true&output=csv',
+      name: 'Tester', tco: 45, multipleCodes: ['TOK', 'TNG']
+    },
+    inyectora_km4000: {
+      csvUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQB4WKu2lAwiBUY2-RBqF69LjB4US4V3tHS5-HFmPtTIMmX1Gy-tWx4wC5ER76Bz8n7pEQIzrvpEiYQ/pub?gid=0&single=true&output=csv',
+      name: 'Inyectora KM4000', tco: 180
+    },
+    inyectora_cosmos: {
+      csvUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQKIOPE8g77gFjoCKpJt8P-sBUvgv2Nb-AX4650AB8FOYo84TKMCM0hztArZJu6Ci2gKz7tysF8TneW/pub?gid=0&single=true&output=csv',
+      name: 'Inyectora Cosmos 1500', tco: 210
+    },
+    balancines: {
+      csvUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vToWFuhar0t6IouJWXKsQrNM7odX5io3O0EvKoax8T0L23HMpgWzTO3A__49IdxueKu7V97U4eV2It9/pub?gid=0&single=true&output=csv',
+      name: 'Balancines', tco: null, isGolMode: true
+    },
+    test_paradas: {
+      csvUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQUiakzejD8hVPitPVD2Uff-49CFgjQbeFcJlcNhAmBmhEexMf-lIW4d2LEQn-jQYzoVYZ5wqn_yI4k/pub?gid=0&single=true&output=csv',
+      name: 'Test Paradas', tco: 251
+    }
+  };
+
+  const EQUIPMENT_NAMES = {
+    armadoras: {}, expansoras: {}, boquilladoras: {},
+    engrafadoras: {}, tester: {}, balancines: {}, test_paradas: {},
+    inyectora_km4000: { '92': 'Inyectora KM4000' },
+    inyectora_cosmos: { '91': 'Inyectora Cosmos 1500' }
+  };
+
+  const GAP_MAXIMO = 7.5 * 60 * 60 * 1000;
+  const UPDATE_INTERVAL = 60000; // 1 minuto
+  const MAX_YELLOW  = 10000;
+  const MAX_PROJ    = 5000;
+
+  let currentMachineType = 'armadoras';
+  let globalFilter = 360;
+  let equipmentData = {};
+  let charts = {};
+  let lastDataHash = '';
+  let equipmentSettings = {};
+  let timerInterval = null;
+  let countdown = UPDATE_INTERVAL / 1000;
+
+  // ═══════════════════════════════════════════
+  //  ARRANQUE
+  // ═══════════════════════════════════════════
+  window.onload = () => {
+    loadData();
+    startTimer();
+  };
+
+  function startTimer() {
+    if (timerInterval) clearInterval(timerInterval);
+    countdown = UPDATE_INTERVAL / 1000;
+    timerInterval = setInterval(() => {
+      countdown--;
+      document.getElementById('statusText').textContent =
+        `Act: ${lastUpdateTime || '--'}  ·  ${countdown}s`;
+      if (countdown <= 0) {
+        countdown = UPDATE_INTERVAL / 1000;
+        loadData();
+      }
+    }, 1000);
+  }
+
+  let lastUpdateTime = '';
+
+  // ═══════════════════════════════════════════
+  //  CONTROLES
+  // ═══════════════════════════════════════════
+  function changeMachineType() {
+    const newType = document.getElementById('machineSelector').value;
+    if (newType === currentMachineType) return;
+    currentMachineType = newType;
+    equipmentData = {};
+    lastDataHash = '';
+    Object.values(charts).forEach(c => c?.destroy());
+    charts = {};
+    equipmentSettings = {};
+    document.getElementById('equipmentContainer').innerHTML = '';
+    loadData();
+    startTimer();
+  }
+
+  function setGlobalFilter(minutes) {
+    globalFilter = minutes;
+    document.querySelectorAll('.time-btn').forEach(b => b.classList.remove('active'));
+    event.target.classList.add('active');
+    // Re-renderizar todos los gráficos con el nuevo filtro
+    Object.keys(charts).forEach(eq => drawChart(eq));
+  }
+
+  // ═══════════════════════════════════════════
+  //  CARGA DE DATOS
+  // ═══════════════════════════════════════════
+  async function loadData() {
+    const config = MACHINE_CONFIGS[currentMachineType];
+    try {
+      const res = await fetch(config.csvUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      processCSV(await res.text());
+      lastUpdateTime = new Date().toLocaleTimeString('es-AR', {hour:'2-digit',minute:'2-digit'});
+      countdown = UPDATE_INTERVAL / 1000;
+      document.getElementById('statusText').textContent =
+        `Act: ${lastUpdateTime}  ·  ${countdown}s`;
+    } catch(e) {
+      document.getElementById('statusText').textContent = '⚠️ Error de carga';
+      console.error(e);
+    }
+  }
+
+  function parseDateTime(d, t) {
+    try {
+      const dp = d.split('/');
+      let day = parseInt(dp[0]), mon = parseInt(dp[1]), year = parseInt(dp[2]);
+      if (year < 100) year = year < 50 ? 2000 + year : 1900 + year;
+      const tp = t.split(':'), h = parseInt(tp[0])||0, m = parseInt(tp[1])||0, s = parseInt(tp[2])||0;
+      return new Date(year, mon-1, day, h, m, s);
+    } catch { return null; }
+  }
+
+  function processCSV(csv) {
+    const config  = MACHINE_CONFIGS[currentMachineType];
+    const lines   = csv.split('\n');
+    const byEq    = {};
+    const seen    = {};
+
+    let codes = config.isGolMode ? ['GOL']
+              : config.multipleCodes ? config.multipleCodes
+              : ['TM'];
+    codes = [...codes, 'P'];
+
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      const c = line.split(',');
+      if (c.length < 8) continue;
+      const eq   = c[2]?.trim();
+      const cod  = c[6]?.trim();
+      const date = c[4]?.trim();
+      const time = c[5]?.trim();
+      const val  = parseInt(c[7]?.trim()) || 0;
+      if (!codes.includes(cod) || !eq) continue;
+      if (!byEq[eq]) { byEq[eq] = []; seen[eq] = new Set(); }
+      const key = `${date}-${time}`;
+      if (!seen[eq].has(key)) {
+        seen[eq].add(key);
+        const dt = parseDateTime(date, time);
+        if (dt) byEq[eq].push({ datetime: dt, value: val, code: cod });
+      }
+    }
+
+    for (const eq in byEq) byEq[eq].sort((a,b) => a.datetime - b.datetime);
+
+    // Purga: solo últimos 7 días
+    const cutoff7 = new Date(Date.now() - 7 * 86400000);
+    for (const eq in byEq) byEq[eq] = byEq[eq].filter(d => d.datetime >= cutoff7);
+
+    // Hash para evitar re-render innecesario
+    let hash = '';
+    Object.keys(byEq).sort().forEach(eq => {
+      const a = byEq[eq];
+      if (a.length) hash += `${eq}-${a.length}-${a[a.length-1].datetime.getTime()}|`;
+    });
+    if (hash === lastDataHash) return;
+    lastDataHash = hash;
+    equipmentData = byEq;
+
+    renderAll();
+  }
+
+  // ═══════════════════════════════════════════
+  //  RENDER GRID
+  // ═══════════════════════════════════════════
+  function renderAll() {
+    const cont = document.getElementById('equipmentContainer');
+
+    // Todos los equipos del CSV, con o sin datos — ordenados
+    const eqs = Object.keys(equipmentData).sort();
+
+    if (eqs.length === 0) return;
+
+    // Columnas: 1-3→1col, 4-6→2col, 7+→3col
+    const n    = eqs.length;
+    const cols = n <= 3 ? 1 : n <= 6 ? 2 : 3;
+    const rows = Math.ceil(n / cols);
+
+    cont.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+    cont.style.gridTemplateRows    = `repeat(${rows}, 1fr)`;
+
+    // Asignar índices
+    eqs.forEach((eq, i) => {
+      if (!equipmentSettings[eq]) equipmentSettings[eq] = { index: i + 1 };
+    });
+
+    // Purgar cards obsoletos
+    const expected = new Set(eqs.map(eq => `eq-${eq}`));
+    Array.from(cont.children).forEach(child => {
+      if (child.id && !expected.has(child.id)) {
+        const eq = child.id.replace('eq-', '');
+        charts[eq]?.destroy();
+        delete charts[eq];
+        child.remove();
+      }
+    });
+
+    // Crear cards que falten y dibujar
+    eqs.forEach(eq => {
+      if (!document.getElementById(`eq-${eq}`)) {
+        const card = document.createElement('div');
+        card.className = 'eq-card';
+        card.id = `eq-${eq}`;
+        card.innerHTML = `
+          <div class="eq-header">
+            <span class="eq-name">${getEquipmentName(eq)}</span>
+            <span class="eq-stats" id="stats-${eq}"></span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="chart-${eq}"></canvas>
+            <div class="no-data-label" id="nodata-${eq}" style="display:none;">Sin datos</div>
+          </div>
+        `;
+        cont.appendChild(card);
+      }
+
+      const hasData = (equipmentData[eq] || []).length > 0;
+      const noDataEl = document.getElementById(`nodata-${eq}`);
+      if (noDataEl) noDataEl.style.display = hasData ? 'none' : 'flex';
+
+      drawChart(eq);
+    });
+  }
+
+  function getEquipmentName(eq) {
+    const config   = MACHINE_CONFIGS[currentMachineType];
+    const mappings = EQUIPMENT_NAMES[currentMachineType] || {};
+    const custom   = mappings[eq];
+    const uniques  = ['inyectora_km4000', 'inyectora_cosmos'];
+    if (uniques.includes(currentMachineType)) {
+      return custom ? `${custom} (Eq ${eq})` : `${config.name} (Eq ${eq})`;
+    }
+    if (custom) return `${custom} (Eq ${eq})`;
+    const idx      = equipmentSettings[eq]?.index || 1;
+    const base     = config.name.endsWith('s') ? config.name.slice(0,-1) : config.name;
+    return `${base} ${idx} (Eq ${eq})`;
+  }
+
+  // ═══════════════════════════════════════════
+  //  PROCESAMIENTO Y RENDER DEL GRÁFICO
+  // ═══════════════════════════════════════════
+  function buildPoints(eq) {
+    const config = MACHINE_CONFIGS[currentMachineType];
+    const tco    = config.tco;
+    const now    = new Date();
+    const cutoff = new Date(now.getTime() - globalFilter * 60000);
+
+    // Filtrar por ventana de tiempo
+    let data = (equipmentData[eq] || []).filter(d => d.datetime >= cutoff && d.datetime <= now);
+
+    if (data.length === 0) return { complete: [], lost: 0, procs: 0, avg: 0 };
+
+    const isGolMode = config.isGolMode || false;
+
+    // ── GOL mode ──
+    if (isGolMode) {
+      const complete = data.map(d => ({ x: d.datetime.getTime(), y: d.value,
+                                        isProjected: false, isHollow: false }));
+      const avg = Math.round(data.reduce((s,d) => s+d.value, 0) / data.length);
+      return { complete, lost: 0, procs: data.length, avg };
+    }
+
+    // ── Detectar paradas ──
+    const stopRanges = [];
+    for (let i = 0; i < data.length; i++) {
+      if (data[i].code === 'P' && data[i].value === 0) {
+        const st = data[i].datetime.getTime();
+        let et = now.getTime(), stopType = 'yellow';
+        for (let j = i+1; j < data.length; j++) {
+          if (data[j].code === 'P') {
+            et = data[j].datetime.getTime();
+            if (data[j].value === 1) stopType = 'red';
+            else if (data[j].value === 2) stopType = 'green';
+            else if (data[j].value === 3) stopType = 'gray';
+            else if (data[j].value === 4) stopType = 'blue';
+            break;
+          }
+        }
+        stopRanges.push({ startTime: st, endTime: et, stopType });
+      }
+    }
+    const getStopType = ts => {
+      for (const r of stopRanges)
+        if (ts > r.startTime && ts < r.endTime) return r.stopType;
+      return null;
+    };
+
+    data = data.filter(d => d.code !== 'P');
+
+    const maxAllowed = tco * 4;
+    const avgInt     = tco * 1000;
+    const complete   = [];
+    let lastRealTime = null;
+    let lost = 0;
+
+    for (let i = 0; i < data.length; i++) {
+      const cur        = data[i];
+      const isOverLim  = cur.value > maxAllowed;
+
+      if (lastRealTime) {
+        const gap = cur.datetime - lastRealTime;
+
+        if (gap > GAP_MAXIMO) {
+          // Período largo: no generar amarillos, solo el punto
+          if (isOverLim) {
+            complete.push({ x: cur.datetime.getTime(), y: tco, isProjected: false, isHollow: true, realValue: cur.value });
+          } else {
+            complete.push({ x: cur.datetime.getTime(), y: cur.value, isProjected: false, isHollow: false });
+          }
+        } else if (gap > avgInt * 3) {
+          // Gap normal: generar amarillos
+          let pt = new Date(lastRealTime.getTime() + avgInt);
+          let sc = 0;
+          while (pt < cur.datetime && sc++ < MAX_YELLOW) {
+            const st = getStopType(pt.getTime());
+            complete.push({ x: pt.getTime(), y: tco, isProjected: true, isHollow: false, stopType: st });
+            lost++;
+            pt = new Date(pt.getTime() + avgInt);
+          }
+          if (isOverLim) {
+            complete.push({ x: cur.datetime.getTime(), y: tco, isProjected: false, isHollow: true, realValue: cur.value });
+          } else {
+            complete.push({ x: cur.datetime.getTime(), y: cur.value, isProjected: false, isHollow: false });
+          }
+        } else if (isOverLim) {
+          complete.push({ x: cur.datetime.getTime(), y: tco, isProjected: false, isHollow: true, realValue: cur.value });
+        } else {
+          complete.push({ x: cur.datetime.getTime(), y: cur.value, isProjected: false, isHollow: false });
+        }
+      } else {
+        if (isOverLim) {
+          complete.push({ x: cur.datetime.getTime(), y: tco, isProjected: false, isHollow: true, realValue: cur.value });
+        } else {
+          complete.push({ x: cur.datetime.getTime(), y: cur.value, isProjected: false, isHollow: false });
+        }
+      }
+      lastRealTime = cur.datetime;
+    }
+
+    // Propagar códigos TOK/TNG
+    const codeMap = new Map();
+    data.forEach(d => { if (d.code) codeMap.set(d.datetime.getTime(), d.code); });
+    complete.forEach(p => { if (!p.isProjected && codeMap.has(p.x)) p.code = codeMap.get(p.x); });
+
+    // Proyecciones hasta ahora
+    if (lastRealTime) {
+      const since = now - lastRealTime;
+      if (since > avgInt * 3) {
+        let pt = new Date(lastRealTime.getTime() + avgInt);
+        let sc = 0;
+        while (pt <= now && sc++ < MAX_PROJ) {
+          const st = getStopType(pt.getTime());
+          complete.push({ x: pt.getTime(), y: tco, isProjected: true, isHollow: false, stopType: st });
+          lost++;
+          pt = new Date(pt.getTime() + avgInt);
+        }
+      }
+    }
+
+    const procs = complete.filter(d => !d.isProjected).length;
+    const vals  = complete.filter(d => !d.isProjected && !d.isHollow).map(d => d.y);
+    const avg   = vals.length ? Math.round(vals.reduce((a,b)=>a+b,0)/vals.length) : tco;
+
+    return { complete, lost, procs, avg };
+  }
+
+  function drawChart(eq) {
+    const { complete, lost, procs, avg } = buildPoints(eq);
+
+    // Actualizar stats en el header de la card
+    const statsEl = document.getElementById(`stats-${eq}`);
+    if (statsEl) {
+      statsEl.innerHTML = `<span>${procs} proc</span><span class="lost">${lost} perd</span><span>${avg}s</span>`;
+    }
+
+    if (complete.length === 0) return;
+
+    // Colores
+    const colors = complete.map(d => {
+      if (d.code === 'TNG') return '#ef4444';
+      if (d.isHollow) return 'rgba(0,102,255,0)';
+      if (d.isProjected && d.stopType) {
+        if (d.stopType === 'red')   return '#dc2626';
+        if (d.stopType === 'green') return '#16a34a';
+        if (d.stopType === 'gray')  return '#6b7280';
+        if (d.stopType === 'blue')  return '#3b82f6';
+      }
+      if (d.isProjected) return '#fbbf24';
+      return '#0066ff';
+    });
+
+    const borderColors = complete.map(d => {
+      if (d.code === 'TNG') return '#ef4444';
+      if (d.isHollow) return '#0066ff';
+      if (d.isProjected && d.stopType) {
+        if (d.stopType === 'red')   return '#dc2626';
+        if (d.stopType === 'green') return '#16a34a';
+        if (d.stopType === 'gray')  return '#6b7280';
+        if (d.stopType === 'blue')  return '#3b82f6';
+      }
+      if (d.isProjected) return '#fbbf24';
+      return '#0066ff';
+    });
+
+    const borderWidths = complete.map(d => d.isHollow ? 2 : 0);
+
+    const now      = new Date();
+    const minTime  = new Date(now.getTime() - globalFilter * 60000);
+
+    // Escala de tiempo
+    let timeUnit = 'minute', timeStep = 15;
+    if (globalFilter <= 60)  { timeUnit = 'minute'; timeStep = 5;  }
+    if (globalFilter >= 720) { timeUnit = 'hour';   timeStep = 1;  }
+
+    const ctx = document.getElementById(`chart-${eq}`).getContext('2d');
+
+    if (charts[eq]) {
+      // Actualizar datos
+      const ds = charts[eq].data.datasets[0];
+      ds.data                  = complete;
+      ds.pointBackgroundColor  = colors;
+      ds.pointBorderColor      = borderColors;
+      ds.pointBorderWidth      = borderWidths;
+      charts[eq].options.scales.x.min = minTime;
+      charts[eq].options.scales.x.max = now;
+      charts[eq].update('none');
+      return;
+    }
+
+    // Crear nuevo chart
+    charts[eq] = new Chart(ctx, {
+      type: 'scatter',
+      data: {
+        datasets: [{
+          data: complete,
+          pointRadius: 3,
+          pointBackgroundColor: colors,
+          pointBorderColor: borderColors,
+          pointBorderWidth: borderWidths,
+          showLine: false
+        }]
+      },
+      options: {
+        animation: false,
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          annotation: { annotations: {} },
+          tooltip: {
+            backgroundColor: '#1e1e1e',
+            borderColor: '#3a3a3a',
+            borderWidth: 1,
+            titleColor: '#aaa',
+            bodyColor: '#ddd',
+            callbacks: {
+              label: c => {
+                const p = complete[c.dataIndex];
+                if (!p) return `${c.parsed.y}s`;
+                if (p.code === 'TOK') return `✅ Aprobado: ${c.parsed.y}s`;
+                if (p.code === 'TNG') return `❌ Rechazado: ${c.parsed.y}s`;
+                if (p.isHollow) return `🔵 Lento: ${p.realValue}s`;
+                if (p.isProjected) {
+                  if (p.stopType === 'red')   return `🔴 Parada insumos: ${c.parsed.y}s`;
+                  if (p.stopType === 'green') return `🟢 Parada mtto: ${c.parsed.y}s`;
+                  if (p.stopType === 'gray')  return `⚪ Parada personal: ${c.parsed.y}s`;
+                  if (p.stopType === 'blue')  return `🔵 Setup: ${c.parsed.y}s`;
+                  return `⚠️ Perdida: ${c.parsed.y}s`;
+                }
+                return `${c.parsed.y}s`;
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            type: 'time',
+            min: minTime,
+            max: now,
+            time: { unit: timeUnit, stepSize: timeStep,
+                    displayFormats: { minute: 'HH:mm', hour: 'HH:mm', day: 'dd/MM' } },
+            ticks: { font: { size: 9 }, maxRotation: 0, color: '#555' },
+            grid: { color: 'rgba(255,255,255,0.05)' },
+            border: { color: '#2a2a2a' }
+          },
+          y: {
+            beginAtZero: false,
+            ticks: { font: { size: 9 }, color: '#555' },
+            grid: { color: 'rgba(255,255,255,0.05)' },
+            border: { color: '#2a2a2a' }
+          }
+        }
+      }
+    });
+  }
+</script>
+</body>
+</html>
